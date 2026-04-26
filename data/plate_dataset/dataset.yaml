@@ -1,0 +1,7 @@
+path: /app/visionpark_parking_0703/data/plate_dataset
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 1
+names: ['license_plate']

@@ -1,0 +1,136 @@
+# VisionPark Model Paths Configuration
+# Paths to AI/ML models for vehicle detection, plate detection, and OCR
+
+# Base model directory
+base_dir: "/app/visionpark_parking_0703/models"
+
+# Vehicle Detection Model (YOLOv8n)
+vehicle_detector:
+  name: "YOLOv8n Vehicle Detector"
+  description: "YOLOv8n model fine-tuned for Ethiopian vehicles including Tuk-tuks"
+  
+  # Primary model (ONNX format for production)
+  onnx:
+    path: "/app/visionpark_parking_0703/models/vehicle_detector/best.onnx"
+    format: "onnx"
+    size_mb: 11.6
+    imgsz: 320
+    
+  # PyTorch checkpoint (for training/fine-tuning)
+  pytorch:
+    path: "/app/visionpark_parking_0703/runs/detect/train/weights/best.pt"
+    format: "pytorch"
+    size_mb: 6.2
+    imgsz: 320
+    
+  # TorchScript (alternative format)
+  torchscript:
+    path: "/app/visionpark_parking_0703/runs/detect/train/weights/best.torchscript"
+    format: "torchscript"
+    size_mb: 11.8
+    imgsz: 320
+    
+  # Model metadata
+  classes:
+    - car
+    - bus
+    - truck
+    - motorcycle
+    - tuk_tuk
+  num_classes: 5
+  confidence_threshold: 0.5
+  iou_threshold: 0.45
+  
+  # Training info
+  training:
+    epochs: 50
+    optimizer: "SGD"
+    map50: 0.992
+    map50_95: 0.955
+    date: "2026-04-26"
+
+# License Plate Detection Model (YOLOv8n - if available)
+plate_detector:
+  name: "YOLOv8n Plate Detector"
+  description: "YOLOv8n model for Ethiopian license plate detection"
+  
+  # Note: Using heuristic-based detection as primary method
+  # This model is optional and for future enhancement
+  onnx:
+    path: "/app/visionpark_parking_0703/models/plate_detector/best.onnx"
+    format: "onnx"
+    size_mb: 0
+    imgsz: 256
+    
+  pytorch:
+    path: "/app/visionpark_parking_0703/models/plate_detector/best.pt"
+    format: "pytorch"
+    size_mb: 0
+    imgsz: 256
+    
+  # Fallback: use heuristic-based plate localization
+  use_heuristic_fallback: true
+  heuristic:
+    enabled: true
+    description: "Crop lower 65-95% of vehicle bounding box for plate region"
+    crop_ratio:
+      y_start: 0.65
+      y_end: 0.95
+      x_start: 0.1
+      x_end: 0.9
+    
+  classes:
+    - plate
+  num_classes: 1
+  confidence_threshold: 0.5
+  iou_threshold: 0.45
+
+# OCR Model (EasyOCR)
+ocr:
+  name: "EasyOCR"
+  description: "EasyOCR for Ethiopian license plate text extraction"
+  
+  engine: "easyocr"
+  languages:
+    - "en"  # English (primary)
+    # - "am"  # Amharic (if available in future)
+  
+  # Preprocessing for OCR
+  preprocessing:
+    resize:
+      width: 256
+      height: 256
+    grayscale: true
+    contrast_enhancement: true
+    denoise: true
+    
+  # Post-processing
+  postprocessing:
+    min_confidence: 0.3
+    min_text_length: 4
+    max_text_length: 10
+
+# Model download URLs (for auto-download if not present)
+download:
+  base_url: "https://github.com/ultralytics/assets/releases/download/v8.3.0/"
+  
+  yolov8n:
+    url: "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.pt"
+    fallback: "https://ultralytics.com/models/yolov8n"
+    
+  yolov8n_oiv7:
+    url: "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n-oiv7.pt"
+    description: "Open Images v7 pretrained"
+
+# Model caching
+cache:
+  enabled: true
+  directory: "/app/visionpark_parking_0703/models/.cache"
+  max_size_mb: 500
+  ttl_hours: 168  # 1 week
+
+# Model validation
+validation:
+  check_on_startup: true
+  verify_checksums: false
+  auto_download_missing: true

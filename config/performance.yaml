@@ -1,0 +1,420 @@
+# VisionPark 2.0 - Performance Optimization Configuration
+# Target: <1s end-to-end latency, <900ms p95
+
+version: "2.0.0"
+target_latency_ms: 1000
+p95_target_ms: 900
+p99_target_ms: 950
+
+# Frame Skipping Configuration
+frame_skip:
+  enabled: true
+  # Skip every N frames (process 1 out of N)
+  # For 30 FPS camera: skip=3 processes ~10 FPS, skip=5 processes ~6 FPS
+  skip_count: 2
+  # Adaptive skipping based on processing load
+  adaptive:
+    enabled: true
+    # Increase skip count when latency exceeds threshold
+    latency_threshold_ms: 800
+    max_skip_count: 5
+    # Decrease skip count when system is idle
+    idle_threshold_ms: 500
+    min_skip_count: 1
+  # Keyframe detection (process frames with significant motion)
+  motion_detection:
+    enabled: true
+    threshold: 0.15  # Minimum motion score to force processing
+    history_frames: 3
+
+# Model Optimization
+models:
+  vehicle_detector:
+    # Input image size for YOLOv8
+    imgsz: 320
+    # INT8 quantization settings
+    quantization:
+      enabled: true
+      format: "INT8"
+      calibration_samples: 100
+      # ONNX export settings
+      dynamic_axes: false
+      simplify: true
+      opset_version: 13
+    # Confidence threshold
+    conf_threshold: 0.5
+    # NMS IoU threshold
+    iou_threshold: 0.45
+    # Max detections per frame
+    max_detections: 10
+    
+  plate_locator:
+    imgsz: 256
+    quantization:
+      enabled: true
+      format: "INT8"
+      calibration_samples: 100
+      dynamic_axes: false
+      simplify: true
+      opset_version: 13
+    conf_threshold: 0.6
+    iou_threshold: 0.4
+    max_detections: 3
+    
+  ocr_engine:
+    # EasyOCR doesn't support INT8, but we optimize via:
+    # - Batch processing
+    # - GPU if available (CPU fallback)
+    gpu_enabled: false
+    # Batch size for OCR
+    batch_size: 4
+    # Minimum confidence for OCR results
+    min_confidence: 0.6
+    # Language support
+    languages:
+      - "en"
+    # Character whitelist (Ethiopian plates: A-Z, 0-9, hyphen)
+    allowlist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+# Async I/O Configuration
+async_io:
+  # HTTP client settings
+  http_client:
+    timeout_seconds: 2.0
+    connect_timeout: 1.0
+    pool_connections: 20
+    pool_maxsize: 50
+    keepalive_expiry: 30
+  # Concurrent request limits
+  concurrency:
+    max_parallel_requests: 10
+    semaphore_limit: 20
+  # Retry configuration
+  retry:
+    max_attempts: 3
+    backoff_factor: 2.0  # 1s, 2s, 4s
+    max_delay_seconds: 30
+
+# Vehicle Registration Blueprint - Pre-compiled Regex Patterns
+vehicle_registration:
+  # Pre-compiled regex patterns for Ethiopian license plates
+  # These are compiled at startup for maximum performance
+  regex_patterns:
+    # Standard private plates: AA-12345 (7 chars after normalization)
+    standard:
+      pattern: "^[A-Z]{2}-[0-9]{5}$"
+      normalized_pattern: "^[A-Z]{2}[0-9]{5}$"
+      example: "AA-12345"
+      normalized_example: "AA12345"
+      
+    # Commercial plates: 3-AA-1234 (8 chars after normalization)
+    commercial:
+      pattern: "^[0-9]-[A-Z]{2}-[0-9]{4}$"
+      normalized_pattern: "^[0-9][A-Z]{2}[0-9]{4}$"
+      example: "3-AA-1234"
+      normalized_example: "3AA1234"
+      
+    # Government plates: 01-1234 (6 chars after normalization)
+    government:
+      pattern: "^[0-9]{2}-[0-9]{4}$"
+      normalized_pattern: "^[0-9]{6}$"
+      example: "01-1234"
+      normalized_example: "011234"
+      
+    # Diplomatic plates: CD-123 (5 chars after normalization)
+    diplomatic:
+      pattern: "^CD-[0-9]{3}$"
+      normalized_pattern: "^CD[0-9]{3}$"
+      example: "CD-123"
+      normalized_example: "CD123"
+      # Country codes 01-132
+      country_code_pattern: "^(0[1-9]|[1-9][0-9]|1[0-2][0-9]|13[0-2])$"
+      
+    # UN plates: UN-1234 (6 chars after normalization)
+    un:
+      pattern: "^UN-[0-9]{4}$"
+      normalized_pattern: "^UN[0-9]{4}$"
+      example: "UN-1234"
+      normalized_example: "UN1234"
+      
+    # Motorcycle plates: MA-1234 (6 chars after normalization)
+    motorcycle:
+      pattern: "^M[A-Z]-[0-9]{4}$"
+      normalized_pattern: "^M[A-Z][0-9]{4}$"
+      example: "MA-1234"
+      normalized_example: "MA1234"
+      
+    # Temporary plates: 6 alphanumeric chars
+    temporary:
+      pattern: "^[A-Z0-9]{6}$"
+      normalized_pattern: "^[A-Z0-9]{6}$"
+      example: "TEMP12"
+      
+    # Police plates: 6 alphanumeric chars
+    police:
+      pattern: "^[A-Z0-9]{6}$"
+      normalized_pattern: "^[A-Z0-9]{6}$"
+      example: "POLICE"
+
+  # Ethiopian Region Codes with in-memory caching
+  region_codes:
+    # National/Federal
+    ET:
+      name: "Ethiopia"
+      type: "national"
+    # Federal Cities
+    AA:
+      name: "Addis Ababa"
+      type: "federal_city"
+    DD:
+      name: "Dire Dawa"
+      type: "federal_city"
+    # Major Regions
+    OR:
+      name: "Oromia"
+      type: "regional"
+    AM:
+      name: "Amhara"
+      type: "regional"
+    TG:
+      name: "Tigray"
+      type: "regional"
+    SO:
+      name: "Somali"
+      type: "regional"
+    AF:
+      name: "Afar"
+      type: "regional"
+    # Other Regions
+    BG:
+      name: "Benishangul-Gumuz"
+      type: "regional"
+    GA:
+      name: "Gambela"
+      type: "regional"
+    HR:
+      name: "Harari"
+      type: "regional"
+    SD:
+      name: "Sidama"
+      type: "regional"
+    SW:
+      name: "South West Ethiopia"
+      type: "regional"
+    SN:
+      name: "SNNP"
+      type: "regional"
+
+  # Vehicle Categories
+  vehicle_categories:
+    # Public Transport
+    pt_12:
+      name: "Public Transport (1-2 seats)"
+      icon: "🚌"
+    pt_24:
+      name: "Public Transport (2-4 seats)"
+      icon: "🚐"
+    pt_25plus:
+      name: "Public Transport (25+ seats)"
+      icon: "🚍"
+    # Two Wheelers
+    bicycle:
+      name: "Bicycle"
+      icon: "🚲"
+    motorcycle:
+      name: "Motorcycle"
+      icon: "🏍️"
+    tuk_tuk:
+      name: "Tuk-Tuk"
+      icon: "🛺"
+    # Dry Freight
+    df_35:
+      name: "Dry Freight (3.5t)"
+      icon: "🚚"
+    df_70:
+      name: "Dry Freight (7.0t)"
+      icon: "🚛"
+    df_71plus:
+      name: "Dry Freight (7t+)"
+      icon: "🚛"
+    # Liquid Cargo
+    lc_28:
+      name: "Liquid Cargo (28kL)"
+      icon: "🛢️"
+    lc_28plus:
+      name: "Liquid Cargo (28kL+)"
+      icon: "🛢️"
+    # Machineries
+    mach_5t:
+      name: "Machinery (5t)"
+      icon: "🏗️"
+    mach_10t:
+      name: "Machinery (10t)"
+      icon: "🏗️"
+    mach_10tplus:
+      name: "Machinery (10t+)"
+      icon: "🏗️"
+
+  # License Types
+  license_types:
+    # Standard
+    private:
+      name: "Private Vehicle"
+      color: "white"
+    taxi:
+      name: "Taxi"
+      color: "yellow"
+    commercial:
+      name: "Commercial"
+      color: "yellow"
+    # Institutional
+    government:
+      name: "Government"
+      color: "red"
+    police:
+      name: "Police"
+      color: "blue"
+    un:
+      name: "UN Vehicle"
+      color: "blue"
+    au:
+      name: "African Union"
+      color: "blue"
+    red_cross:
+      name: "Red Cross"
+      color: "red"
+    # Special
+    temporary:
+      name: "Temporary"
+      color: "white"
+    diplomatic:
+      name: "Diplomatic"
+      color: "blue"
+
+  # In-memory caching configuration
+  caching:
+    enabled: true
+    # Cache size limits
+    max_plate_cache: 1000
+    max_region_cache: 100
+    # TTL settings
+    plate_cache_ttl_seconds: 3600
+    region_cache_ttl_seconds: 86400
+    # Cache warming
+    warm_on_startup: true
+    preload_regions: true
+
+# Zero-Trust Security Configuration
+zero_trust:
+  enabled: true
+  
+  # Backend Plate Re-validation
+  plate_validation:
+    enabled: true
+    # Re-validate all plates from frontend
+    require_backend_validation: true
+    # Strict mode: reject if validation fails
+    strict_mode: true
+    # Allowed patterns (references regex_patterns above)
+    allowed_patterns:
+      - "standard"
+      - "commercial"
+      - "government"
+      - "diplomatic"
+      - "un"
+      - "motorcycle"
+      - "temporary"
+      - "police"
+  
+  # Chapa-only Payment Provider Whitelist
+  payment_providers:
+    whitelist_only: true
+    allowed_providers:
+      - "telebirr"
+      - "cbe"
+      - "coop"
+      - "boa"
+    # Reject payments from non-whitelisted providers
+    reject_unlisted: true
+  
+  # AI-Driven Billing Timestamps
+  billing:
+    # Use AI detection timestamps, not frontend timestamps
+    use_ai_timestamps: true
+    # Timestamp validation window (seconds)
+    max_timestamp_skew: 60
+    # Require AI confirmation for billing events
+    require_ai_confirmation: true
+    # Auto-resolve only when AI detects spot empty
+    auto_resolve_enabled: true
+
+# Profiling and Monitoring
+profiling:
+  enabled: true
+  # Timing logger configuration
+  timing_logger:
+    enabled: true
+    log_level: "INFO"
+    output_file: "./logs/timing.log"
+    # Log percentiles
+    track_percentiles:
+      - 50
+      - 95
+      - 99
+  # Middleware profiling
+  middleware:
+    enabled: true
+    # Profile each request
+    profile_requests: true
+    # Profile database queries
+    profile_db: true
+    # Profile model inference
+    profile_inference: true
+  # Metrics collection
+  metrics:
+    enabled: true
+    # Collect latency histograms
+    latency_histogram: true
+    # Collect throughput metrics
+    throughput_counter: true
+    # Export interval
+    export_interval_seconds: 60
+
+# Latency Budgets (milliseconds)
+latency_budgets:
+  total_e2e: 1000
+  breakdown:
+    frame_capture: 33      # 1 frame @ 30 FPS
+    vehicle_detection: 100
+    plate_localization: 150
+    ocr_recognition: 200
+    plate_validation: 10
+    sync_emit: 50
+    network_overhead: 100
+    # Buffer for unexpected delays
+    buffer: 157
+
+# Optimization Trade-offs
+optimization:
+  # Accuracy vs Latency trade-offs
+  accuracy_vs_latency:
+    # Reduce image size for faster inference
+    vehicle_detector_imgsz: 320  # vs 640 (original)
+    plate_locator_imgsz: 256     # vs 640 (original)
+    # Expected accuracy impact: -2% to -5%
+    # Expected latency improvement: -40% to -50%
+    
+  # INT8 Quantization trade-offs
+  int8_quantization:
+    enabled: true
+    # Expected accuracy impact: -1% to -3%
+    # Expected latency improvement: -30% to -40%
+    # Expected model size reduction: -75%
+    
+  # Frame skipping trade-offs
+  frame_skipping:
+    # Skip 1 of every 2 frames (process at 15 FPS for 30 FPS input)
+    # Expected latency per processed frame: unchanged
+    # Effective throughput improvement: +100%
+    # Risk: Miss fast-moving vehicles
+    mitigation: "Motion detection to force process on significant changes"

@@ -1,0 +1,6 @@
+path: /app/visionpark_parking_0703/data/processed
+train: train/images
+val: val/images
+
+nc: 5
+names: ['car', 'bus', 'truck', 'motorcycle', 'tuk_tuk']

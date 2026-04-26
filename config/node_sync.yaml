@@ -1,0 +1,424 @@
+# VisionPark 2.0 - Node.js Sync Layer Configuration
+# Zero-Trust Security & SQLite Queuing
+
+sync_service:
+  name: "VisionPark Sync Service"
+  version: "2.0.0"
+  environment: "production"
+  
+  # Endpoint Configuration
+  endpoints:
+    base_url: "http://localhost:3001"
+    ai_service_url: "http://localhost:8081"
+    vision_event_endpoint: "/api/vision/event"
+    parking_events_endpoint: "/api/parking-events"
+    health_endpoint: "/health"
+    
+  # Provider Whitelist (Chapa Payment Integration)
+  provider_whitelist:
+    - name: "chapa"
+      enabled: true
+      base_url: "https://api.chapa.co"
+      endpoints:
+        initialize: "/v1/transaction/initialize"
+        verify: "/v1/transaction/verify"
+        banks: "/v1/banks"
+      required_headers:
+        - "Authorization"
+        - "Content-Type"
+      allowed_methods:
+        - "POST"
+        - "GET"
+      rate_limit:
+        requests_per_minute: 60
+        burst: 10
+      
+    - name: "ethiopian_banks"
+      enabled: true
+      allowed_banks:
+        - "CBE"           # Commercial Bank of Ethiopia
+        - "Awash Bank"
+        - "Dashen Bank"
+        - "Bank of Abyssinia"
+        - "Wegagen Bank"
+        - "Nib Bank"
+        - "Coop Bank"
+        - "Berhan Bank"
+        - "Zemen Bank"
+        - "Abay Bank"
+        - "Addis Bank"
+        - "Amhara Bank"
+        - "Hijra Bank"
+        - "Oromia Bank"
+        - "Lion Bank"
+        - "Siinqee Bank"
+
+# Zero-Trust Security Configuration
+zero_trust:
+  enabled: true
+  
+  # Authentication
+  auth:
+    require_token: true
+    token_header: "X-VisionPark-Token"
+    token_ttl_seconds: 3600
+    allowed_issuers:
+      - "visionpark-ai-service"
+      - "visionpark-admin-panel"
+    
+  # Request Validation
+  validation:
+    require_timestamp: true
+    max_timestamp_skew_seconds: 300
+    require_signature: false
+    signature_header: "X-VisionPark-Signature"
+    
+  # Rate Limiting
+  rate_limiting:
+    enabled: true
+    requests_per_minute: 120
+    burst_size: 20
+    
+  # IP Whitelist (optional, empty = allow all)
+  ip_whitelist: []
+  
+  # Role-Based Access Control
+  rbac:
+    enabled: true
+    roles:
+      - name: "ai_service"
+        permissions:
+          - "emit:vision_event"
+          - "emit:detection"
+          - "read:status"
+      - name: "admin"
+        permissions:
+          - "emit:*"
+          - "read:*"
+          - "write:*"
+          - "manage:*"
+      - name: "operator"
+        permissions:
+          - "emit:manual_override"
+          - "read:status"
+          - "read:events"
+      - name: "viewer"
+        permissions:
+          - "read:status"
+          - "read:events"
+
+# SQLite Queue Configuration
+sqlite_queue:
+  enabled: true
+  db_path: "./data/sync_queue.db"
+  
+  # Queue Settings
+  max_queue_size: 10000
+  max_retry_attempts: 5
+  retry_delay_seconds: 5
+  
+  # Batch Processing
+  batch:
+    enabled: true
+    size: 50
+    flush_interval_seconds: 10
+    
+  # Cleanup
+  cleanup:
+    enabled: true
+    max_age_hours: 168  # 7 days
+    vacuum_interval_hours: 24
+    
+  # Performance
+  performance:
+    pragma_journal_mode: "WAL"
+    pragma_synchronous: "NORMAL"
+    pragma_cache_size: 10000
+
+# Circuit Breaker Configuration
+circuit_breaker:
+  enabled: true
+  failure_threshold: 5
+  recovery_timeout_seconds: 30
+  half_open_max_calls: 3
+  
+  # Health Check
+  health_check:
+    enabled: true
+    interval_seconds: 10
+    timeout_seconds: 5
+    
+  # Fallback
+  fallback:
+    enabled: true
+    mode: "queue"  # queue, drop, or retry
+
+# Standardized Event Types (6 events)
+event_types:
+  # 1. Spot Update - Parking spot status changes
+  spot_update:
+    name: "spot_update"
+    description: "Parking spot occupancy status update"
+    required_fields:
+      - "spot_id"
+      - "status"  # occupied, vacant, reserved
+      - "timestamp"
+    optional_fields:
+      - "vehicle_id"
+      - "plate_number"
+      - "confidence"
+      - "zone_id"
+    emit_channels:
+      - "parking:spots"
+      - "parking:zone:{zone_id}"
+    
+  # 2. Conflict Alert - Double parking or invalid parking
+  conflict_alert:
+    name: "conflict_alert"
+    description: "Parking conflict detected"
+    required_fields:
+      - "alert_id"
+      - "conflict_type"  # double_parking, invalid_zone, overtime
+      - "spot_id"
+      - "timestamp"
+    optional_fields:
+      - "vehicle_id"
+      - "plate_number"
+      - "description"
+      - "severity"  # low, medium, high, critical
+    emit_channels:
+      - "alerts:conflicts"
+      - "alerts:all"
+    
+  # 3. Vehicle Entry - Vehicle enters parking
+  vehicle_entry:
+    name: "vehicle_entry"
+    description: "Vehicle entry event"
+    required_fields:
+      - "vehicle_id"
+      - "entry_time"
+      - "zone_id"
+    optional_fields:
+      - "plate_number"
+      - "plate_confidence"
+      - "vehicle_type"
+      - "entry_gate"
+    emit_channels:
+      - "vehicles:entry"
+      - "parking:activity"
+    
+  # 4. Vehicle Exit - Vehicle exits parking
+  vehicle_exit:
+    name: "vehicle_exit"
+    description: "Vehicle exit event"
+    required_fields:
+      - "vehicle_id"
+      - "exit_time"
+      - "zone_id"
+    optional_fields:
+      - "plate_number"
+      - "duration_minutes"
+      - "exit_gate"
+      - "fee_amount"
+      - "currency"  # ETB
+    emit_channels:
+      - "vehicles:exit"
+      - "parking:activity"
+    
+  # 5. Payment Status - Payment transaction update
+  payment_status:
+    name: "payment_status"
+    description: "Payment transaction status update"
+    required_fields:
+      - "transaction_id"
+      - "status"  # pending, success, failed, refunded
+      - "amount"
+      - "currency"
+      - "timestamp"
+    optional_fields:
+      - "vehicle_id"
+      - "plate_number"
+      - "payment_method"  # chapa, cash, card
+      - "provider"  # chapa, telebirr, cbe_birr
+      - "reference"
+    emit_channels:
+      - "payments:status"
+      - "payments:all"
+    
+  # 6. System Status - System health and diagnostics
+  system_status:
+    name: "system_status"
+    description: "System health and status update"
+    required_fields:
+      - "status"  # healthy, degraded, critical
+      - "timestamp"
+    optional_fields:
+      - "component"  # ai_service, sync_service, database
+      - "message"
+      - "metrics"
+      - "error_count"
+    emit_channels:
+      - "system:status"
+      - "system:all"
+
+# Vehicle Registration Blueprint
+vehicle_registration:
+  enabled: true
+  
+  # License Plate Types (Ethiopian)
+  license_types:
+    - code: "PRIVATE"
+      name: "Private Vehicle"
+      pattern: "^[A-Z]{2}-\\d{5}$"
+      example: "AA-12345"
+      color: "white"
+      
+    - code: "COMMERCIAL"
+      name: "Commercial Vehicle"
+      pattern: "^\\d-[A-Z]{2}-\\d{4}$"
+      example: "3-AA-1234"
+      color: "yellow"
+      
+    - code: "GOVERNMENT"
+      name: "Government Vehicle"
+      pattern: "^\\d{2}-\\d{4}$"
+      example: "01-1234"
+      color: "red"
+      
+    - code: "DIPLOMATIC"
+      name: "Diplomatic Vehicle"
+      pattern: "^CD-\\d{3}$"
+      example: "CD-123"
+      color: "blue"
+      
+    - code: "UN"
+      name: "UN Vehicle"
+      pattern: "^UN-\\d{4}$"
+      example: "UN-1234"
+      color: "blue"
+      
+    - code: "MOTORCYCLE"
+      name: "Motorcycle"
+      pattern: "^M[A-Z]-\\d{4}$"
+      example: "MA-1234"
+      color: "white"
+  
+  # Vehicle Categories
+  vehicle_categories:
+    - code: "CAR"
+      name: "Car"
+      icon: "🚗"
+      
+    - code: "SUV"
+      name: "SUV"
+      icon: "🚙"
+      
+    - code: "TRUCK"
+      name: "Truck"
+      icon: "🚚"
+      
+    - code: "BUS"
+      name: "Bus"
+      icon: "🚌"
+      
+    - code: "MOTORCYCLE"
+      name: "Motorcycle"
+      icon: "🏍️"
+      
+    - code: "TUKTUK"
+      name: "Tuk-Tuk"
+      icon: "🛺"
+      
+    - code: "VAN"
+      name: "Van"
+      icon: "🚐"
+      
+    - code: "TRAILER"
+      name: "Trailer"
+      icon: "🚛"
+  
+  # Ethiopian Region Codes
+  region_codes:
+    - code: "AA"
+      name: "Addis Ababa"
+      
+    - code: "ET"
+      name: "Ethiopia (Federal)"
+      
+    - code: "OR"
+      name: "Oromia"
+      
+    - code: "AM"
+      name: "Amhara"
+      
+    - code: "SN"
+      name: "SNNPR"
+      
+    - code: "TI"
+      name: "Tigray"
+      
+    - code: "AF"
+      name: "Afar"
+      
+    - code: "SO"
+      name: "Somali"
+      
+    - code: "BE"
+      name: "Benishangul-Gumuz"
+      
+    - code: "GA"
+      name: "Gambela"
+      
+    - code: "HA"
+      name: "Harari"
+      
+    - code: "DD"
+      name: "Dire Dawa"
+      
+    - code: "SD"
+      name: "Sidama"
+      
+    - code: "SW"
+      name: "South West"
+
+# Logging Configuration
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  
+  # Log Rotation
+  rotation:
+    enabled: true
+    max_bytes: 10485760  # 10MB
+    backup_count: 5
+    
+  # Log Destinations
+  destinations:
+    - type: "console"
+      level: "INFO"
+    - type: "file"
+      path: "./logs/sync_service.log"
+      level: "DEBUG"
+    - type: "file"
+      path: "./logs/sync_service_error.log"
+      level: "ERROR"
+
+# Monitoring & Metrics
+monitoring:
+  enabled: true
+  
+  # Prometheus Metrics
+  prometheus:
+    enabled: true
+    port: 9090
+    path: "/metrics"
+    
+  # Health Check Details
+  health:
+    enabled: true
+    detailed: true
+    checks:
+      - "database"
+      - "queue"
+      - "circuit_breaker"
+      - "socket_io"

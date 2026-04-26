@@ -1,0 +1,101 @@
+# VisionPark API Endpoints Configuration
+# Node.js sync service and other API endpoints
+
+nodejs_sync:
+  # Main sync service endpoint
+  base_url: "${SYNC_SERVICE_URL:-http://localhost:3001}"
+  
+  # Parking events endpoint (primary)
+  parking_events:
+    url: "${SYNC_SERVICE_URL:-http://localhost:3001}/api/parking-events"
+    method: "POST"
+    timeout: 5.0
+    retries: 3
+    
+  # Batch events endpoint
+  batch_events:
+    url: "${SYNC_SERVICE_URL:-http://localhost:3001}/api/parking-events/batch"
+    method: "POST"
+    timeout: 10.0
+    retries: 3
+    
+  # Health check endpoint
+  health:
+    url: "${SYNC_SERVICE_URL:-http://localhost:3001}/health"
+    method: "GET"
+    timeout: 2.0
+    
+  # Status endpoint
+  status:
+    url: "${SYNC_SERVICE_URL:-http://localhost:3001}/api/status"
+    method: "GET"
+    timeout: 2.0
+    
+  # Vehicles endpoint
+  vehicles:
+    url: "${SYNC_SERVICE_URL:-http://localhost:3001}/api/vehicles"
+    method: "GET"
+    timeout: 2.0
+
+# AI Service endpoints (for internal use)
+ai_service:
+  host: "${AI_SERVICE_HOST:-0.0.0.0}"
+  port: "${AI_SERVICE_PORT:-8081}"
+  base_url: "http://${AI_SERVICE_HOST:-0.0.0.0}:${AI_SERVICE_PORT:-8081}"
+  
+  endpoints:
+    health:
+      path: "/health"
+      method: "GET"
+    stats:
+      path: "/stats"
+      method: "GET"
+    config:
+      path: "/config"
+      method: ["GET", "POST"]
+
+# WebSocket configuration (Socket.IO)
+websocket:
+  enabled: true
+  url: "${SYNC_SERVICE_URL:-http://localhost:3001}"
+  namespace: "/"
+  reconnection: true
+  reconnection_attempts: 5
+  reconnection_delay: 1000  # ms
+  reconnection_delay_max: 5000  # ms
+
+# API Authentication
+auth:
+  # Node.js sync service
+  nodejs:
+    type: "none"  # none, api_key, bearer_token
+    api_key: "${SYNC_API_KEY:-}"
+    bearer_token: "${SYNC_BEARER_TOKEN:-}"
+  
+  # AI Service (for external access)
+  ai_service:
+    type: "none"
+    api_key: "${AI_API_KEY:-}"
+
+# Rate limiting
+rate_limits:
+  events_per_second: 100
+  burst_size: 10
+  
+# CORS settings (for AI service)
+cors:
+  enabled: true
+  origins:
+    - "http://localhost:3000"
+    - "http://localhost:3001"
+    - "http://127.0.0.1:3000"
+    - "http://127.0.0.1:3001"
+  allow_credentials: true
+  allow_methods:
+    - "GET"
+    - "POST"
+    - "PUT"
+    - "DELETE"
+    - "OPTIONS"
+  allow_headers:
+    - "*"

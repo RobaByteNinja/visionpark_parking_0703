@@ -1,0 +1,1019 @@
+"""
+VisionPark AI Service v2.0 - Optimized Pipeline
+FastAPI-based 3-stage pipeline with:
+- Frame skipping for CV loop optimization
+- INT8 model quantization support
+- Async I/O optimizations
+- Timing logger and profiling middleware
+- Zero-Trust guards
+- Vehicle Registration Blueprint integration
+"""
+
+import os
+import sys
+import cv2
+import numpy as np
+import asyncio
+import time
+import functools
+import json
+from typing import List, Dict, Optional, Any, Callable
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from contextlib import asynccontextmanager
+from pathlib import Path
+import logging
+import re
+from collections import deque
+
+from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks, Request
+from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import uvicorn
+import yaml
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger("VisionPark")
+
+# Add src to path
+sys.path.insert(0, '/app/visionpark_parking_0703/src/ai')
+sys.path.insert(0, '/app/visionpark_parking_0703/src/sync')
+
+from vehicle_detector import VehicleDetector, VehicleDetection
+from plate_locator import PlateLocator, PlateDetection
+from ocr_engine import OCREngine, OCRResult
+from node_sync_client import NodeSyncClient, SyncEvent, create_event
+
+
+# =============================================================================
+# TIMING LOGGER AND PROFILING
+# =============================================================================
+
+@dataclass
+class TimingRecord:
+    """Record for timing measurements"""
+    operation: str
+    start_time: float
+    end_time: float
+    duration_ms: float
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+class TimingLogger:
+    """Centralized timing logger for latency profiling"""
+    
+    def __init__(self, max_records: int = 10000):
+        self.records: deque = deque(maxlen=max_records)
+        self.operation_stats: Dict[str, Dict[str, float]] = {}
+        self._lock = asyncio.Lock()
+        
+    def record(self, operation: str, duration_ms: float, metadata: Dict[str, Any] = None):
+        """Record a timing measurement"""
+        record = TimingRecord(
+            operation=operation,
+            start_time=time.time() - duration_ms/1000,
+            end_time=time.time(),
+            duration_ms=duration_ms,
+            metadata=metadata or {}
+        )
+        self.records.append(record)
+        
+        # Update operation stats
+        if operation not in self.operation_stats:
+            self.operation_stats[operation] = {
+                "count": 0,
+                "total_ms": 0,
+                "min_ms": float('inf'),
+                "max_ms": 0,
+                "latencies": []
+            }
+        
+        stats = self.operation_stats[operation]
+        stats["count"] += 1
+        stats["total_ms"] += duration_ms
+        stats["min_ms"] = min(stats["min_ms"], duration_ms)
+        stats["max_ms"] = max(stats["max_ms"], duration_ms)
+        stats["latencies"].append(duration_ms)
+        
+        # Keep only last 1000 latencies for percentile calculation
+        if len(stats["latencies"]) > 1000:
+            stats["latencies"] = stats["latencies"][-1000:]
+    
+    def get_stats(self, operation: str = None) -> Dict[str, Any]:
+        """Get timing statistics"""
+        if operation:
+            if operation not in self.operation_stats:
+                return {}
+            stats = self.operation_stats[operation]
+            latencies = stats["latencies"]
+            if not latencies:
+                return {}
+            return {
+                "operation": operation,
+                "count": stats["count"],
+                "avg_ms": stats["total_ms"] / stats["count"],
+                "min_ms": stats["min_ms"],
+                "max_ms": stats["max_ms"],
+                "p50_ms": np.percentile(latencies, 50),
+                "p95_ms": np.percentile(latencies, 95),
+                "p99_ms": np.percentile(latencies, 99)
+            }
+        else:
+            return {op: self.get_stats(op) for op in self.operation_stats.keys()}
+    
+    def get_latency_report(self) -> Dict[str, Any]:
+        """Generate comprehensive latency report"""
+        report = {
+            "timestamp": datetime.now().isoformat(),
+            "total_records": len(self.records),
+            "operations": {}
+        }
+        
+        for operation in self.operation_stats.keys():
+            report["operations"][operation] = self.get_stats(operation)
+        
+        return report
+    
+    def save_report(self, filepath: str):
+        """Save latency report to file"""
+        report = self.get_latency_report()
+        Path(filepath).parent.mkdir(parents=True, exist_ok=True)
+        with open(filepath, 'w') as f:
+            json.dump(report, f, indent=2)
+
+# Global timing logger
+timing_logger = TimingLogger()
+
+def timing_decorator(operation_name: str):
+    """Decorator to time function execution"""
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                result = await func(*args, **kwargs)
+                return result
+            finally:
+                duration = (time.perf_counter() - start) * 1000
+                timing_logger.record(operation_name, duration)
+        
+        @functools.wraps(func)
+        def sync_wrapper(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                result = func(*args, **kwargs)
+                return result
+            finally:
+                duration = (time.perf_counter() - start) * 1000
+                timing_logger.record(operation_name, duration)
+        
+        return async_wrapper if asyncio.iscoroutinefunction(func) else sync_wrapper
+    return decorator
+
+
+# =============================================================================
+# VEHICLE REGISTRATION BLUEPRINT WITH PRE-COMPILED REGEX
+# =============================================================================
+
+class VehicleRegistrationBlueprint:
+    """
+    Vehicle Registration Blueprint with pre-compiled regex patterns
+    for Ethiopian license plate validation and in-memory caching.
+    """
+    
+    # Pre-compiled regex patterns for performance
+    REGEX_PATTERNS = {
+        "standard": re.compile(r"^[A-Z]{2}[0-9]{5}$"),           # AA12345
+        "commercial": re.compile(r"^[0-9][A-Z]{2}[0-9]{4}$"),    # 3AA1234
+        "government": re.compile(r"^[0-9]{6}$"),                # 011234
+        "diplomatic": re.compile(r"^CD[0-9]{3}$"),              # CD123
+        "un": re.compile(r"^UN[0-9]{4}$"),                       # UN1234
+        "motorcycle": re.compile(r"^M[A-Z][0-9]{4}$"),          # MA1234
+        "temporary": re.compile(r"^[A-Z0-9]{6}$"),              # TEMP12
+        "police": re.compile(r"^[A-Z0-9]{6}$"),                # POLICE
+    }
+    
+    DIPLOMATIC_COUNTRY_PATTERN = re.compile(r"^(0[1-9]|[1-9][0-9]|1[0-2][0-9]|13[0-2])$")
+    
+    REGION_CODES = {
+        "ET": "Ethiopia",
+        "AA": "Addis Ababa",
+        "DD": "Dire Dawa",
+        "OR": "Oromia",
+        "AM": "Amhara",
+        "TG": "Tigray",
+        "SO": "Somali",
+        "AF": "Afar",
+        "BG": "Benishangul-Gumuz",
+        "GA": "Gambela",
+        "HR": "Harari",
+        "SD": "Sidama",
+        "SW": "South West Ethiopia",
+        "SN": "SNNP"
+    }
+    
+    LICENSE_TYPES = {
+        "private": {"name": "Private Vehicle", "color": "white"},
+        "taxi": {"name": "Taxi", "color": "yellow"},
+        "commercial": {"name": "Commercial", "color": "yellow"},
+        "government": {"name": "Government", "color": "red"},
+        "police": {"name": "Police", "color": "blue"},
+        "un": {"name": "UN Vehicle", "color": "blue"},
+        "au": {"name": "African Union", "color": "blue"},
+        "red_cross": {"name": "Red Cross", "color": "red"},
+        "temporary": {"name": "Temporary", "color": "white"},
+        "diplomatic": {"name": "Diplomatic", "color": "blue"}
+    }
+    
+    VEHICLE_CATEGORIES = {
+        "pt_12": "Public Transport (1-2 seats)",
+        "pt_24": "Public Transport (2-4 seats)",
+        "pt_25plus": "Public Transport (25+ seats)",
+        "bicycle": "Bicycle",
+        "motorcycle": "Motorcycle",
+        "tuk_tuk": "Tuk-Tuk",
+        "df_35": "Dry Freight (3.5t)",
+        "df_70": "Dry Freight (7.0t)",
+        "df_71plus": "Dry Freight (7t+)",
+        "lc_28": "Liquid Cargo (28kL)",
+        "lc_28plus": "Liquid Cargo (28kL+)",
+        "mach_5t": "Machinery (5t)",
+        "mach_10t": "Machinery (10t)",
+        "mach_10tplus": "Machinery (10t+)"
+    }
+    
+    def __init__(self):
+        # In-memory caches
+        self._plate_cache: Dict[str, Dict] = {}
+        self._region_cache: Dict[str, str] = self.REGION_CODES.copy()
+        self._cache_hits = 0
+        self._cache_misses = 0
+    
+    def normalize_plate(self, plate_raw: str) -> str:
+        """Normalize plate: uppercase, remove non-alphanumeric except hyphen"""
+        if not plate_raw:
+            return ""
+        # Frontend normalization: toUpperCase().replace(/[^A-Z0-9]/g, "")
+        return plate_raw.upper().replace("-", "").replace(" ", "")
+    
+    def validate_plate(self, plate_raw: str) -> Dict[str, Any]:
+        """Validate plate using pre-compiled regex patterns"""
+        # Check cache first
+        cache_key = plate_raw.upper().replace(" ", "")
+        if cache_key in self._plate_cache:
+            self._cache_hits += 1
+            return self._plate_cache[cache_key]
+        
+        self._cache_misses += 1
+        
+        plate_normalized = self.normalize_plate(plate_raw)
+        
+        result = {
+            "plate_raw": plate_raw,
+            "plate_normalized": plate_normalized,
+            "is_valid": False,
+            "plate_format": None,
+            "region_code": None,
+            "region_name": None,
+            "license_type": None,
+            "diplomatic_country_code": None,
+            "diplomatic_country_name": None
+        }
+        
+        # Try each pattern
+        for fmt, pattern in self.REGEX_PATTERNS.items():
+            if pattern.match(plate_normalized):
+                result["is_valid"] = True
+                result["plate_format"] = fmt
+                
+                # Detect license type
+                if fmt == "diplomatic":
+                    result["license_type"] = "diplomatic"
+                    # Extract country code
+                    country_code = plate_normalized[2:]
+                    if self.DIPLOMATIC_COUNTRY_PATTERN.match(country_code):
+                        result["diplomatic_country_code"] = country_code
+                        result["diplomatic_country_name"] = self._get_country_name(country_code)
+                elif fmt == "un":
+                    result["license_type"] = "un"
+                elif fmt == "government":
+                    result["license_type"] = "government"
+                elif fmt == "commercial":
+                    result["license_type"] = "commercial"
+                elif fmt == "motorcycle":
+                    result["license_type"] = "private"
+                    result["vehicle_category"] = "motorcycle"
+                else:
+                    result["license_type"] = "private"
+                
+                # Detect region
+                self._detect_region(plate_normalized, result)
+                break
+        
+        # Cache result
+        self._plate_cache[cache_key] = result
+        
+        # Limit cache size
+        if len(self._plate_cache) > 1000:
+            # Remove oldest entries (simple LRU)
+            oldest_key = next(iter(self._plate_cache))
+            del self._plate_cache[oldest_key]
+        
+        return result
+    
+    def _detect_region(self, plate_normalized: str, result: Dict):
+        """Detect region from plate"""
+        # Standard format: AA12345 -> AA
+        if len(plate_normalized) >= 7:
+            region_code = plate_normalized[:2]
+            if region_code in self._region_cache:
+                result["region_code"] = region_code
+                result["region_name"] = self._region_cache[region_code]
+    
+    def _get_country_name(self, code: str) -> str:
+        """Get diplomatic country name from code"""
+        # Common diplomatic codes
+        country_map = {
+            "01": "Italy", "02": "France", "03": "UK", "04": "USA",
+            "05": "Belgium", "06": "Turkey", "07": "Egypt", "08": "Greece",
+            "09": "Czech Republic", "10": "Russia", "28": "Somalia",
+            "66": "Cuba", "89": "EU"
+        }
+        return country_map.get(code, f"Country-{code}")
+    
+    def get_cache_stats(self) -> Dict[str, int]:
+        """Get cache statistics"""
+        return {
+            "plate_cache_size": len(self._plate_cache),
+            "cache_hits": self._cache_hits,
+            "cache_misses": self._cache_misses,
+            "hit_rate": self._cache_hits / (self._cache_hits + self._cache_misses) if (self._cache_hits + self._cache_misses) > 0 else 0
+        }
+
+
+# =============================================================================
+# ZERO-TRUST GUARDS
+# =============================================================================
+
+class ZeroTrustGuards:
+    """Zero-Trust security guards for VisionPark 2.0"""
+    
+    CHAPA_PROVIDERS = {"telebirr", "cbe", "coop", "boa"}
+    
+    def __init__(self, blueprint: VehicleRegistrationBlueprint):
+        self.blueprint = blueprint
+        self._billing_timestamps: Dict[str, Dict] = {}
+    
+    def validate_plate_backend(self, plate_raw: str, plate_frontend: str) -> Dict[str, Any]:
+        """Backend re-validation of plates - Zero-Trust principle"""
+        # Re-validate using same logic as frontend
+        validation = self.blueprint.validate_plate(plate_raw)
+        
+        # Additional backend checks
+        frontend_normalized = self.blueprint.normalize_plate(plate_frontend)
+        backend_normalized = validation["plate_normalized"]
+        
+        validation["frontend_match"] = (frontend_normalized == backend_normalized)
+        validation["backend_validated"] = True
+        
+        return validation
+    
+    def validate_payment_provider(self, provider: str) -> bool:
+        """Validate Chapa-only payment providers"""
+        return provider.lower() in self.CHAPA_PROVIDERS
+    
+    def record_ai_timestamp(self, event_id: str, timestamp_ms: int) -> Dict[str, Any]:
+        """AI-driven billing timestamps"""
+        self._billing_timestamps[event_id] = {
+            "ai_timestamp_ms": timestamp_ms,
+            "recorded_at": datetime.now().isoformat(),
+            "confirmed": True
+        }
+        return self._billing_timestamps[event_id]
+    
+    def validate_timestamp(self, event_id: str, frontend_timestamp_ms: int, max_skew_ms: int = 60000) -> bool:
+        """Validate timestamp against AI timestamp"""
+        if event_id not in self._billing_timestamps:
+            return False
+        
+        ai_ts = self._billing_timestamps[event_id]["ai_timestamp_ms"]
+        skew = abs(frontend_timestamp_ms - ai_ts)
+        
+        return skew <= max_skew_ms
+
+
+# =============================================================================
+# FRAME SKIP MANAGER
+# =============================================================================
+
+class FrameSkipManager:
+    """Manages frame skipping for CV loop optimization"""
+    
+    def __init__(self, skip_count: int = 2, adaptive: bool = True):
+        self.skip_count = skip_count
+        self.adaptive = adaptive
+        self.frame_counter = 0
+        self.processed_frames = 0
+        self.skipped_frames = 0
+        self.recent_latencies: deque = deque(maxlen=10)
+        self.current_skip = skip_count
+        
+    def should_process_frame(self, latency_ms: float = None) -> bool:
+        """Determine if current frame should be processed"""
+        self.frame_counter += 1
+        
+        # Adaptive frame skipping
+        if self.adaptive and latency_ms is not None:
+            self.recent_latencies.append(latency_ms)
+            
+            if len(self.recent_latencies) >= 3:
+                avg_latency = sum(self.recent_latencies) / len(self.recent_latencies)
+                
+                # Increase skip if latency too high
+                if avg_latency > 800 and self.current_skip < 5:
+                    self.current_skip += 1
+                # Decrease skip if latency low
+                elif avg_latency < 500 and self.current_skip > 1:
+                    self.current_skip -= 1
+        
+        should_process = (self.frame_counter % self.current_skip) == 0
+        
+        if should_process:
+            self.processed_frames += 1
+        else:
+            self.skipped_frames += 1
+        
+        return should_process
+    
+    def get_stats(self) -> Dict[str, int]:
+        """Get frame skip statistics"""
+        total = self.processed_frames + self.skipped_frames
+        return {
+            "frame_counter": self.frame_counter,
+            "processed_frames": self.processed_frames,
+            "skipped_frames": self.skipped_frames,
+            "skip_rate": self.skipped_frames / total if total > 0 else 0,
+            "current_skip": self.current_skip
+        }
+
+
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
+
+SYNC_SERVICE_URL = os.getenv("SYNC_SERVICE_URL", "http://localhost:3001")
+API_PORT = int(os.getenv("AI_SERVICE_PORT", "8081"))
+
+# Global instances
+vehicle_detector: Optional[VehicleDetector] = None
+plate_locator: Optional[PlateLocator] = None
+ocr_engine: Optional[OCREngine] = None
+sync_client: Optional[NodeSyncClient] = None
+blueprint: Optional[VehicleRegistrationBlueprint] = None
+zero_trust: Optional[ZeroTrustGuards] = None
+frame_skip_manager: Optional[FrameSkipManager] = None
+
+# Performance tracking
+pipeline_stats = {
+    "total_requests": 0,
+    "successful_detections": 0,
+    "failed_detections": 0,
+    "avg_latency_ms": 0.0,
+    "p95_latency_ms": 0.0,
+    "p99_latency_ms": 0.0,
+    "latencies": []
+}
+
+
+# =============================================================================
+# PYDANTIC MODELS
+# =============================================================================
+
+class VehicleInfo(BaseModel):
+    vehicle_id: str
+    class_name: str
+    confidence: float
+    bbox: List[int]
+    centroid: List[float]
+    in_zone: bool
+    zone_id: Optional[str]
+
+
+class PlateInfo(BaseModel):
+    text: str
+    normalized_text: str
+    confidence: float
+    is_valid: bool
+    plate_format: Optional[str] = None
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    license_type: Optional[str] = None
+    bbox: Optional[List[int]] = None
+
+
+class PipelineResult(BaseModel):
+    success: bool
+    vehicle: Optional[VehicleInfo]
+    plate: Optional[PlateInfo]
+    processing_time_ms: float
+    timestamp: str
+    timing_breakdown: Optional[Dict[str, float]] = None
+
+
+class HealthStatus(BaseModel):
+    status: str
+    models_loaded: Dict[str, bool]
+    sync_connected: bool
+    performance: Dict[str, Any]
+    zero_trust: Dict[str, bool]
+
+
+class SyncEventRequest(BaseModel):
+    event_type: str
+    plate_number: Optional[str] = None
+    zone_id: str
+    vehicle_type: str
+    vehicle_id: Optional[str] = None
+    confidence: Optional[float] = None
+
+
+# =============================================================================
+# INITIALIZATION
+# =============================================================================
+
+def init_models():
+    """Initialize AI models"""
+    global vehicle_detector, plate_locator, ocr_engine, blueprint, zero_trust, frame_skip_manager
+    
+    logger.info("🚀 Initializing VisionPark AI Models...")
+    
+    # Initialize Vehicle Registration Blueprint
+    logger.info("📋 Loading Vehicle Registration Blueprint...")
+    blueprint = VehicleRegistrationBlueprint()
+    
+    # Initialize Zero-Trust Guards
+    logger.info("🔒 Initializing Zero-Trust Guards...")
+    zero_trust = ZeroTrustGuards(blueprint)
+    
+    # Initialize Frame Skip Manager
+    logger.info("⏭️  Initializing Frame Skip Manager...")
+    frame_skip_manager = FrameSkipManager(skip_count=2, adaptive=True)
+    
+    # Stage 1: Vehicle Detector
+    logger.info("📦 Loading Vehicle Detector...")
+    vehicle_detector = VehicleDetector(
+        model_path='/app/visionpark_parking_0703/models/vehicle_detector/best.onnx',
+        confidence_threshold=0.5,
+        imgsz=320
+    )
+    
+    # Load zones from config
+    zones_config = '/app/visionpark_parking_0703/config/polygon_zones.yaml'
+    if os.path.exists(zones_config):
+        with open(zones_config, 'r') as f:
+            zones = yaml.safe_load(f)
+        for zone_id, zone_data in zones.get('zones', {}).items():
+            points = zone_data.get('points', [])
+            zone_type = zone_data.get('type', 'entry_exit')
+            if points:
+                vehicle_detector.add_zone(zone_id, points, zone_type)
+    
+    # Stage 2: Plate Locator
+    logger.info("📦 Loading Plate Locator...")
+    plate_locator = PlateLocator(
+        model_path='/app/visionpark_parking_0703/models/plate_locator/best.onnx',
+        imgsz=256,
+        use_clahe=True
+    )
+    
+    # Stage 3: OCR Engine
+    logger.info("📦 Loading OCR Engine...")
+    ocr_engine = OCREngine(
+        languages=['en'],
+        gpu=False,
+        min_confidence=0.6,
+        use_validator=True
+    )
+    
+    logger.info("✅ All models loaded successfully!")
+
+
+async def init_sync_client():
+    """Initialize sync client"""
+    global sync_client
+    
+    logger.info(f"🔄 Initializing NodeSyncClient to {SYNC_SERVICE_URL}...")
+    sync_client = NodeSyncClient(
+        base_url=SYNC_SERVICE_URL,
+        endpoint="/api/parking-events",
+        max_retries=3,
+        timeout=5.0
+    )
+    
+    await sync_client.connect()
+    
+    # Health check
+    health = await sync_client.health_check()
+    logger.info(f"📡 Sync service health: {health}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan manager"""
+    # Startup
+    logger.info("🚀 Starting VisionPark AI Service v2.0...")
+    init_models()
+    
+    try:
+        await init_sync_client()
+    except Exception as e:
+        logger.warning(f"⚠️ Sync client initialization failed (will retry): {e}")
+    
+    logger.info(f"✅ Service ready on port {API_PORT}")
+    
+    yield
+    
+    # Shutdown
+    logger.info("🛑 Shutting down...")
+    if sync_client:
+        await sync_client.close()
+
+
+# =============================================================================
+# FASTAPI APP
+# =============================================================================
+
+app = FastAPI(
+    title="VisionPark AI Service v2.0",
+    description="Optimized 3-stage pipeline with Zero-Trust guards and Vehicle Registration Blueprint",
+    version="2.0.0",
+    lifespan=lifespan
+)
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# =============================================================================
+# PROFILING MIDDLEWARE
+# =============================================================================
+
+@app.middleware("http")
+async def profiling_middleware(request: Request, call_next):
+    """Middleware to profile request latency"""
+    start = time.perf_counter()
+    
+    response = await call_next(request)
+    
+    duration = (time.perf_counter() - start) * 1000
+    
+    # Log timing
+    timing_logger.record(
+        "http_request",
+        duration,
+        {"path": request.url.path, "method": request.method}
+    )
+    
+    # Add timing header
+    response.headers["X-Response-Time-Ms"] = str(duration)
+    
+    return response
+
+
+# =============================================================================
+# API ENDPOINTS
+# =============================================================================
+
+@app.get("/health", response_model=HealthStatus)
+async def health_check():
+    """Health check endpoint"""
+    global sync_client
+    
+    models_loaded = {
+        "vehicle_detector": vehicle_detector is not None,
+        "plate_locator": plate_locator is not None,
+        "ocr_engine": ocr_engine is not None,
+        "blueprint": blueprint is not None,
+        "zero_trust": zero_trust is not None
+    }
+    
+    sync_connected = False
+    try:
+        if sync_client:
+            health = await sync_client.health_check()
+            sync_connected = health.get("status") == "healthy"
+    except:
+        pass
+    
+    # Calculate performance stats
+    perf = {
+        "avg_latency_ms": pipeline_stats["avg_latency_ms"],
+        "p95_latency_ms": pipeline_stats["p95_latency_ms"],
+        "p99_latency_ms": pipeline_stats["p99_latency_ms"],
+        "total_requests": pipeline_stats["total_requests"],
+        "successful_detections": pipeline_stats["successful_detections"]
+    }
+    
+    zero_trust_status = {
+        "plate_validation_enabled": True,
+        "chapa_whitelist_enabled": True,
+        "ai_timestamps_enabled": True
+    }
+    
+    return HealthStatus(
+        status="healthy" if all(models_loaded.values()) else "degraded",
+        models_loaded=models_loaded,
+        sync_connected=sync_connected,
+        performance=perf,
+        zero_trust=zero_trust_status
+    )
+
+
+@app.post("/detect", response_model=List[VehicleInfo])
+@timing_decorator("vehicle_detection")
+async def detect_vehicles(file: UploadFile = File(...)):
+    """Detect vehicles in an image (Stage 1 only)"""
+    if not vehicle_detector:
+        raise HTTPException(status_code=503, detail="Vehicle detector not loaded")
+    
+    # Read image
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    
+    if frame is None:
+        raise HTTPException(status_code=400, detail="Invalid image")
+    
+    # Detect vehicles
+    detections = vehicle_detector.detect(frame)
+    
+    # Convert to response model
+    results = []
+    for det in detections:
+        results.append(VehicleInfo(
+            vehicle_id=det.vehicle_id,
+            class_name=det.class_name,
+            confidence=det.confidence,
+            bbox=list(det.bbox),
+            centroid=list(det.centroid),
+            in_zone=det.in_zone,
+            zone_id=det.zone_id
+        ))
+    
+    return results
+
+
+@app.post("/pipeline", response_model=PipelineResult)
+async def full_pipeline(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    zone_id: Optional[str] = None
+):
+    """Run full 3-stage pipeline with timing breakdown"""
+    global pipeline_stats
+    
+    if not all([vehicle_detector, plate_locator, ocr_engine, blueprint, zero_trust]):
+        raise HTTPException(status_code=503, detail="Models not loaded")
+    
+    total_start = time.perf_counter()
+    timing_breakdown = {}
+    
+    # Stage 0: Read image
+    t0 = time.perf_counter()
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    timing_breakdown["image_decode"] = (time.perf_counter() - t0) * 1000
+    
+    if frame is None:
+        raise HTTPException(status_code=400, detail="Invalid image")
+    
+    # Stage 1: Vehicle Detection
+    t1 = time.perf_counter()
+    vehicles = vehicle_detector.detect(frame)
+    timing_breakdown["vehicle_detection"] = (time.perf_counter() - t1) * 1000
+    
+    if not vehicles:
+        pipeline_stats["total_requests"] += 1
+        pipeline_stats["failed_detections"] += 1
+        
+        processing_time = (time.perf_counter() - total_start) * 1000
+        
+        return PipelineResult(
+            success=False,
+            vehicle=None,
+            plate=None,
+            processing_time_ms=processing_time,
+            timestamp=datetime.now().isoformat(),
+            timing_breakdown=timing_breakdown
+        )
+    
+    # Take the first vehicle (highest confidence)
+    vehicle = vehicles[0]
+    
+    # Crop vehicle region
+    x1, y1, x2, y2 = vehicle.bbox
+    vehicle_crop = frame[y1:y2, x1:x2]
+    
+    # Stage 2: Plate Localization
+    t2 = time.perf_counter()
+    plates = plate_locator.detect(vehicle_crop)
+    timing_breakdown["plate_localization"] = (time.perf_counter() - t2) * 1000
+    
+    plate_info = None
+    if plates:
+        # Take the first plate
+        plate = plates[0]
+        
+        # Crop plate region
+        plate_crop = plate_locator.crop_plate(vehicle_crop, plate.bbox)
+        
+        # Stage 3: OCR
+        t3 = time.perf_counter()
+        ocr_results = ocr_engine.recognize(plate_crop)
+        timing_breakdown["ocr_recognition"] = (time.perf_counter() - t3) * 1000
+        
+        if ocr_results:
+            # Take the best result
+            ocr_result = ocr_results[0]
+            
+            # Zero-Trust: Backend plate validation
+            t4 = time.perf_counter()
+            validation = zero_trust.validate_plate_backend(
+                ocr_result.text,
+                ocr_result.normalized_text
+            )
+            timing_breakdown["plate_validation"] = (time.perf_counter() - t4) * 1000
+            
+            plate_info = PlateInfo(
+                text=ocr_result.text,
+                normalized_text=validation["plate_normalized"],
+                confidence=ocr_result.confidence,
+                is_valid=validation["is_valid"],
+                plate_format=validation.get("plate_format"),
+                region_code=validation.get("region_code"),
+                region_name=validation.get("region_name"),
+                license_type=validation.get("license_type"),
+                bbox=list(plate.bbox)
+            )
+            
+            # Sync event if valid plate detected
+            if validation["is_valid"] and sync_client:
+                event_type = "ENTRY" if vehicle.in_zone else "DETECTION"
+                event = create_event(
+                    event_type=event_type,
+                    bbox=list(vehicle.bbox),
+                    centroid=list(vehicle.centroid),
+                    size=vehicle.size
+                )
+                
+                # Add Vehicle Registration Blueprint data
+                event["plate_number"] = validation["plate_normalized"]
+                event["plate_format"] = validation.get("plate_format")
+                event["region_code"] = validation.get("region_code")
+                event["region_name"] = validation.get("region_name")
+                event["license_type"] = validation.get("license_type")
+                event["vehicle_category"] = "car"  # Default, can be refined
+                event["timestamp_ms"] = int(time.time() * 1000)
+                
+                background_tasks.add_task(sync_client.queue_event, event)
+    
+    # Calculate total processing time
+    processing_time = (time.perf_counter() - total_start) * 1000
+    timing_breakdown["total"] = processing_time
+    
+    # Update stats
+    pipeline_stats["total_requests"] += 1
+    pipeline_stats["successful_detections"] += 1
+    pipeline_stats["latencies"].append(processing_time)
+    
+    # Keep only last 1000 latencies
+    if len(pipeline_stats["latencies"]) > 1000:
+        pipeline_stats["latencies"] = pipeline_stats["latencies"][-1000:]
+    
+    # Calculate stats
+    if pipeline_stats["latencies"]:
+        pipeline_stats["avg_latency_ms"] = sum(pipeline_stats["latencies"]) / len(pipeline_stats["latencies"])
+        pipeline_stats["p95_latency_ms"] = np.percentile(pipeline_stats["latencies"], 95)
+        pipeline_stats["p99_latency_ms"] = np.percentile(pipeline_stats["latencies"], 99)
+    
+    # Log timing
+    timing_logger.record("full_pipeline", processing_time, timing_breakdown)
+    
+    return PipelineResult(
+        success=True,
+        vehicle=VehicleInfo(
+            vehicle_id=vehicle.vehicle_id,
+            class_name=vehicle.class_name,
+            confidence=vehicle.confidence,
+            bbox=list(vehicle.bbox),
+            centroid=list(vehicle.centroid),
+            in_zone=vehicle.in_zone,
+            zone_id=vehicle.zone_id
+        ),
+        plate=plate_info,
+        processing_time_ms=processing_time,
+        timestamp=datetime.now().isoformat(),
+        timing_breakdown=timing_breakdown
+    )
+
+
+@app.post("/sync")
+async def sync_event(event: SyncEventRequest):
+    """Manually sync an event to the Node.js backend"""
+    if not sync_client:
+        raise HTTPException(status_code=503, detail="Sync client not connected")
+    
+    try:
+        # Zero-Trust: Validate payment provider if present
+        if event.event_type == "PAYMENT":
+            if not zero_trust.validate_payment_provider(event.vehicle_type):
+                raise HTTPException(status_code=403, detail="Non-Chapa payment provider rejected")
+        
+        event_obj = create_event(
+            event_type=event.event_type,
+            vehicle_id=event.vehicle_id,
+            plate_number=event.plate_number,
+            confidence=event.confidence,
+            zone_id=event.zone_id,
+            vehicle_type=event.vehicle_type
+        )
+        result = await sync_client.send_event(event_obj)
+        return {"success": True, "result": result}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Sync failed: {str(e)}")
+
+
+@app.get("/stats")
+async def get_stats():
+    """Get comprehensive statistics"""
+    return {
+        "pipeline": pipeline_stats,
+        "timing": timing_logger.get_stats(),
+        "blueprint_cache": blueprint.get_cache_stats() if blueprint else None,
+        "frame_skip": frame_skip_manager.get_stats() if frame_skip_manager else None,
+        "vehicle_detector": vehicle_detector.get_performance_stats() if vehicle_detector else None,
+        "plate_locator": plate_locator.get_performance_stats() if plate_locator else None,
+        "ocr_engine": ocr_engine.get_performance_stats() if ocr_engine else None,
+        "sync_client": sync_client.get_stats() if sync_client else None
+    }
+
+
+@app.get("/timing-report")
+async def get_timing_report():
+    """Get detailed timing report"""
+    return timing_logger.get_latency_report()
+
+
+@app.post("/validate-plate")
+async def validate_plate_endpoint(plate: str):
+    """Validate a license plate using Vehicle Registration Blueprint"""
+    if not blueprint:
+        raise HTTPException(status_code=503, detail="Blueprint not loaded")
+    
+    result = blueprint.validate_plate(plate)
+    return result
+
+
+@app.get("/zero-trust/status")
+async def zero_trust_status():
+    """Get Zero-Trust guards status"""
+    return {
+        "enabled": True,
+        "plate_validation": {
+            "backend_validation": True,
+            "strict_mode": True
+        },
+        "payment_providers": {
+            "whitelist_only": True,
+            "allowed_providers": list(ZeroTrustGuards.CHAPA_PROVIDERS)
+        },
+        "billing": {
+            "ai_timestamps": True,
+            "auto_resolve": True
+        }
+    }
+
+
+# =============================================================================
+# MAIN
+# =============================================================================
+
+if __name__ == "__main__":
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=API_PORT,
+        reload=False,
+        workers=1
+    )

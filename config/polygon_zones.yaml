@@ -1,0 +1,144 @@
+# VisionPark Polygon Zone Configuration
+# Entry/exit detection zones for Ethiopian smart parking system
+# Coordinates are in (x, y) format relative to camera resolution
+
+zones:
+  # Main entry zone - vehicles entering the parking area
+  entry_zone:
+    name: "Main Entry Zone"
+    type: "entry_exit"  # entry_exit, parking, restricted
+    description: "Detection zone for vehicles entering the parking area"
+    camera: "entrance_main"
+    polygon:
+      # Coordinates for 1920x1080 resolution
+      - [200, 400]
+      - [600, 400]
+      - [600, 800]
+      - [200, 800]
+    # Alternative coordinates for different resolutions
+    scaled:
+      "1280x720":
+        - [133, 267]
+        - [400, 267]
+        - [400, 533]
+        - [133, 533]
+      "640x480":
+        - [67, 178]
+        - [200, 178]
+        - [200, 356]
+        - [67, 356]
+    # Detection parameters
+    min_overlap: 0.5  # Minimum bbox overlap to trigger
+    dwell_time_threshold: 2.0  # Seconds to confirm entry
+    cooldown_period: 5.0  # Seconds between events
+    direction: "entry"  # entry, exit, or bidirectional
+
+  # Main exit zone - vehicles leaving the parking area
+  exit_zone:
+    name: "Main Exit Zone"
+    type: "entry_exit"
+    description: "Detection zone for vehicles exiting the parking area"
+    camera: "exit_gate"
+    polygon:
+      - [1300, 400]
+      - [1700, 400]
+      - [1700, 800]
+      - [1300, 800]
+    scaled:
+      "1280x720":
+        - [867, 267]
+        - [1133, 267]
+        - [1133, 533]
+        - [867, 533]
+      "640x480":
+        - [433, 178]
+        - [567, 178]
+        - [567, 356]
+        - [433, 356]
+    min_overlap: 0.5
+    dwell_time_threshold: 2.0
+    cooldown_period: 5.0
+    direction: "exit"
+
+  # Parking zone - vehicles parked/stationary
+  parking_zone:
+    name: "Parking Area"
+    type: "parking"
+    description: "Zone for monitoring parked vehicles"
+    camera: "parking_area"
+    polygon:
+      - [100, 200]
+      - [1800, 200]
+      - [1800, 900]
+      - [100, 900]
+    scaled:
+      "1280x720":
+        - [67, 133]
+        - [1200, 133]
+        - [1200, 600]
+        - [67, 600]
+      "640x480":
+        - [33, 89]
+        - [600, 89]
+        - [600, 400]
+        - [33, 400]
+    min_overlap: 0.3  # Lower threshold for parking
+    dwell_time_threshold: 10.0  # Seconds to confirm parking
+    cooldown_period: 30.0
+    direction: "bidirectional"
+
+  # Restricted zone - no parking area
+  restricted_zone:
+    name: "No Parking Zone"
+    type: "restricted"
+    description: "Area where parking is not allowed"
+    camera: "entrance_main"
+    polygon:
+      - [800, 100]
+      - [1100, 100]
+      - [1100, 300]
+      - [800, 300]
+    scaled:
+      "1280x720":
+        - [533, 67]
+        - [733, 67]
+        - [733, 200]
+        - [533, 200]
+      "640x480":
+        - [267, 44]
+        - [367, 44]
+        - [367, 133]
+        - [267, 133]
+    min_overlap: 0.5
+    dwell_time_threshold: 5.0
+    cooldown_period: 60.0  # Longer cooldown for alerts
+    direction: "bidirectional"
+    alert_on_entry: true  # Trigger alert for violations
+
+# Zone behavior configuration
+zone_defaults:
+  # Default polygon for new zones
+  default_points:
+    - [100, 100]
+    - [500, 100]
+    - [500, 500]
+    - [100, 500]
+  
+  # Default detection parameters
+  min_overlap: 0.5
+  dwell_time_threshold: 2.0
+  cooldown_period: 5.0
+  max_track_age: 30  # Frames to keep tracking after disappearance
+
+# Multi-camera zone linking
+linked_zones:
+  # Track vehicles across cameras
+  entry_to_parking:
+    from: "entry_zone"
+    to: "parking_zone"
+    max_transition_time: 60.0  # Seconds to transition between zones
+    
+  parking_to_exit:
+    from: "parking_zone"
+    to: "exit_zone"
+    max_transition_time: 60.0

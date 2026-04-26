@@ -1,0 +1,88 @@
+# VisionPark RTSP Stream Configuration
+# Camera configurations for Ethiopian smart parking system
+
+streams:
+  # Primary entrance camera
+  entrance_main:
+    name: "Main Entrance Camera"
+    url: "${RTSP_ENTRANCE_URL:-rtsp://admin:admin@192.168.1.100:554/stream1}"
+    frame_rate: 15
+    resolution:
+      width: 1920
+      height: 1080
+    authentication:
+      type: "basic"
+      username: "${CAMERA_USERNAME:-admin}"
+      password: "${CAMERA_PASSWORD:-admin}"
+    processing:
+      frame_skip: 3  # Process every Nth frame for CPU efficiency
+      target_fps: 5  # Effective FPS after frame skipping
+    zones:
+      - entry_zone
+      - exit_zone
+
+  # Secondary parking area camera
+  parking_area:
+    name: "Parking Area Camera"
+    url: "${RTSP_PARKING_URL:-rtsp://admin:admin@192.168.1.101:554/stream1}"
+    frame_rate: 15
+    resolution:
+      width: 1280
+      height: 720
+    authentication:
+      type: "basic"
+      username: "${CAMERA_USERNAME:-admin}"
+      password: "${CAMERA_PASSWORD:-admin}"
+    processing:
+      frame_skip: 5
+      target_fps: 3
+    zones:
+      - parking_zone
+
+  # Exit camera
+  exit_gate:
+    name: "Exit Gate Camera"
+    url: "${RTSP_EXIT_URL:-rtsp://admin:admin@192.168.1.102:554/stream1}"
+    frame_rate: 15
+    resolution:
+      width: 1920
+      height: 1080
+    authentication:
+      type: "basic"
+      username: "${CAMERA_USERNAME:-admin}"
+      password: "${CAMERA_PASSWORD:-admin}"
+    processing:
+      frame_skip: 3
+      target_fps: 5
+    zones:
+      - exit_zone
+
+  # Test/Demo camera (local video file)
+  demo:
+    name: "Demo Video Source"
+    url: "${DEMO_VIDEO_PATH:-/app/visionpark_parking_0703/data/demo/video.mp4}"
+    frame_rate: 30
+    resolution:
+      width: 640
+      height: 480
+    authentication:
+      type: "none"
+    processing:
+      frame_skip: 5
+      target_fps: 6
+    zones:
+      - entry_zone
+      - parking_zone
+
+# Global stream settings
+defaults:
+  connection_timeout: 10.0
+  read_timeout: 5.0
+  reconnect_interval: 30.0
+  max_reconnect_attempts: 10
+  buffer_size: 5  # Frame buffer for smooth processing
+
+# Hardware acceleration (if available)
+hardware:
+  use_gpu: false  # CPU-only for this deployment
+  hwaccel: "none"  # Options: none, vaapi, dxva2, videotoolbox

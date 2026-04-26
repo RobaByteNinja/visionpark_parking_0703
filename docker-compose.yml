@@ -1,0 +1,260 @@
+# VisionPark 2.0 - Docker Compose Configuration
+# Local orchestration for FastAPI + Node.js + SQLite
+
+version: "3.8"
+
+services:
+  # ============================================================================
+  # AI Service - FastAPI Application
+  # ============================================================================
+  ai_service:
+    build:
+      context: .
+      dockerfile: ai_service/Dockerfile
+    container_name: visionpark-ai
+    hostname: ai_service
+    
+    ports:
+      - "8081:8081"
+    
+    environment:
+      # Service Configuration
+      - AI_SERVICE_PORT=8081
+      - SYNC_SERVICE_URL=http://sync_service:3001
+      - LOG_LEVEL=INFO
+      
+      # Performance Settings
+      - OMP_NUM_THREADS=4
+      - MKL_NUM_THREADS=4
+      
+      # Model Paths
+      - MODEL_PATH=/app/models
+      
+      # Chapa Integration (set in .env)
+      - CHAPA_API_KEY=${CHAPA_API_KEY}
+      - CHAPA_WEBHOOK_SECRET=${CHAPA_WEBHOOK_SECRET}
+      
+      # Fayda ID (optional, for production)
+      - FAYDA_API_URL=${FAYDA_API_URL:-}
+      - FAYDA_CLIENT_ID=${FAYDA_CLIENT_ID:-}
+      - FAYDA_CLIENT_SECRET=${FAYDA_CLIENT_SECRET:-}
+      
+      # RTSP Streams (optional)
+      - RTSP_ENTRANCE_URL=${RTSP_ENTRANCE_URL:-}
+      - RTSP_PARKING_URL=${RTSP_PARKING_URL:-}
+      - RTSP_EXIT_URL=${RTSP_EXIT_URL:-}
+    
+    volumes:
+      # Mount models directory
+      - ./models:/app/models:ro
+      
+      # Mount config files
+      - ./config:/app/config:ro
+      
+      # Mount logs
+      - ./logs:/app/logs
+      
+      # Mount test data
+      - ./test_data:/app/test_data:ro
+      - ./test_plates:/app/test_plates:ro
+    
+    networks:
+      - visionpark-network
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    
+    restart: unless-stopped
+    
+    # CPU-friendly resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
+        reservations:
+          cpus: '1.0'
+          memory: 1G
+    
+    depends_on:
+      - sync_service
+
+  # ============================================================================
+  # Sync Service - Node.js Application
+  # ============================================================================
+  sync_service:
+    build:
+      context: ./sync_service
+      dockerfile: Dockerfile
+    container_name: visionpark-sync
+    hostname: sync_service
+    
+    ports:
+      - "3001:3001"
+    
+    environment:
+      # Service Configuration
+      - NODE_ENV=production
+      - SYNC_SERVICE_PORT=3001
+      - AI_SERVICE_URL=http://ai_service:8081
+      
+      # Database
+      - SQLITE_DB_PATH=/data/sync_queue.db
+      
+      # Chapa Integration
+      - CHAPA_API_KEY=${CHAPA_API_KEY}
+      - CHAPA_WEBHOOK_SECRET=${CHAPA_WEBHOOK_SECRET}
+      
+      # Logging
+      - LOG_LEVEL=info
+    
+    volumes:
+      # SQLite database persistence
+      - sqlite-data:/data
+      
+      # Mount logs
+      - ./logs:/app/logs
+      
+      # Mount config
+      - ./config:/app/config:ro
+    
+    networks:
+      - visionpark-network
+    
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    
+    restart: unless-stopped
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+
+  # ============================================================================
+  # Nginx Reverse Proxy (Optional)
+  # ============================================================================
+  nginx:
+    image: nginx:alpine
+    container_name: visionpark-nginx
+    hostname: nginx
+    
+    ports:
+      - "80:80"
+      - "443:443"
+    
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    
+    networks:
+      - visionpark-network
+    
+    depends_on:
+      - ai_service
+      - sync_service
+    
+    restart: unless-stopped
+    
+    profiles:
+      - production
+
+  # ============================================================================
+  # Prometheus Metrics (Optional)
+  # ============================================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: visionpark-prometheus
+    hostname: prometheus
+    
+    ports:
+      - "9090:9090"
+    
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    
+    networks:
+      - visionpark-network
+    
+    restart: unless-stopped
+    
+    profiles:
+      - monitoring
+
+  # ============================================================================
+  # Grafana Dashboard (Optional)
+  # ============================================================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: visionpark-grafana
+    hostname: grafana
+    
+    ports:
+      - "3000:3000"
+    
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+    
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    
+    networks:
+      - visionpark-network
+    
+    depends_on:
+      - prometheus
+    
+    restart: unless-stopped
+    
+    profiles:
+      - monitoring
+
+# ============================================================================
+# Networks
+# ============================================================================
+networks:
+  visionpark-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# ============================================================================
+# Volumes
+# ============================================================================
+volumes:
+  sqlite-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data
+  
+  prometheus-data:
+    driver: local
+  
+  grafana-data:
+    driver: local

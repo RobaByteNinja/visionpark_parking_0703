@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VisionPark AI Testing Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #1e1e2e 0%, #2d2d44 100%);
+            color: #fff;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: rgba(255,255,255,0.05);
+            border-radius: 15px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        
+        .header h1 {
+            color: #ff6b6b;
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+        
+        .status-badge {
+            display: inline-block;
+            padding: 5px 15px;
+            border-radius: 20px;
+            font-size: 0.9em;
+            font-weight: bold;
+        }
+        
+        .status-connected {
+            background: #51cf66;
+            color: #000;
+        }
+        
+        .status-disconnected {
+            background: #ff6b6b;
+            color: #fff;
+        }
+        
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .card {
+            background: rgba(255,255,255,0.05);
+            border-radius: 15px;
+            padding: 20px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        
+        .card h2 {
+            color: #ff6b6b;
+            margin-bottom: 15px;
+            font-size: 1.3em;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        
+        .video-container {
+            position: relative;
+            width: 100%;
+            background: #000;
+            border-radius: 10px;
+            overflow: hidden;
+            aspect-ratio: 16/9;
+        }
+        
+        #videoFeed, #uploadedVideo {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        
+        .overlay-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        
+        .controls {
+            margin-top: 15px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        
+        .btn-primary {
+            background: #ff6b6b;
+            color: #fff;
+        }
+        
+        .btn-primary:hover {
+            background: #ff5252;
+            transform: translateY(-2px);
+        }
+        
+        .btn-secondary {
+            background: #4dabf7;
+            color: #fff;
+        }
+        
+        .btn-secondary:hover {
+            background: #339af0;
+        }
+        
+        input[type="text"], input[type="file"] {
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.2);
+            background: rgba(255,255,255,0.1);
+            color: #fff;
+            flex: 1;
+            min-width: 200px;
+        }
+        
+        .detection-results {
+            margin-top: 15px;
+            padding: 15px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 0.9em;
+        }
+        
+        .detection-item {
+            padding: 8px;
+            margin: 5px 0;
+            background: rgba(255,255,255,0.05);
+            border-radius: 5px;
+            border-left: 3px solid #51cf66;
+        }
+        
+        .plate-detected {
+            color: #51cf66;
+            font-weight: bold;
+            font-size: 1.2em;
+        }
+        
+        .vehicle-type {
+            color: #4dabf7;
+        }
+        
+        .confidence {
+            color: #ffd43b;
+        }
+        
+        .full-width {
+            grid-column: 1 / -1;
+        }
+        
+        @media (max-width: 768px) {
+            .grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🅿️ VisionPark AI Testing Dashboard</h1>
+            <p>Ethiopian Smart Parking - AI Detection Module</p>
+            <span id="connectionStatus" class="status-badge status-disconnected">Disconnected</span>
+        </div>
+        
+        <div class="grid">
+            <!-- Live Camera Feed -->
+            <div class="card">
+                <h2>📹 Live Camera Feed (USB/IP)</h2>
+                <div class="video-container">
+                    <video id="videoFeed" autoplay playsinline muted></video>
+                    <canvas id="liveOverlay" class="overlay-canvas"></canvas>
+                </div>
+                <div class="controls">
+                    <input type="text" id="rtspUrl" placeholder="RTSP URL (e.g., rtsp://192.168.1.100:8080/h264_ulaw.sdp)">
+                    <button class="btn-primary" onclick="startLiveFeed()">Start Live</button>
+                    <button class="btn-secondary" onclick="stopLiveFeed()">Stop</button>
+                </div>
+                <div id="liveDetections" class="detection-results">
+                    <em>Waiting for live feed...</em>
+                </div>
+            </div>
+            
+            <!-- Video Upload -->
+            <div class="card">
+                <h2>📤 Upload Video Clip</h2>
+                <div class="video-container">
+                    <video id="uploadedVideo" controls></video>
+                    <canvas id="uploadOverlay" class="overlay-canvas"></canvas>
+                </div>
+                <div class="controls">
+                    <input type="file" id="videoFile" accept="video/*" onchange="handleVideoUpload(event)">
+                </div>
+                <div id="uploadDetections" class="detection-results">
+                    <em>Upload a video to analyze...</em>
+                </div>
+            </div>
+            
+            <!-- Detection Statistics -->
+            <div class="card full-width">
+                <h2>📊 Real-Time Detection Statistics</h2>
+                <div class="grid" style="margin-top: 15px;">
+                    <div class="detection-item">
+                        <strong>Vehicles Detected:</strong> <span id="vehicleCount" class="vehicle-type">0</span>
+                    </div>
+                    <div class="detection-item">
+                        <strong>Plates Recognized:</strong> <span id="plateCount" class="plate-detected">0</span>
+                    </div>
+                    <div class="detection-item">
+                        <strong>Occupancy Events:</strong> <span id="occupancyCount">0</span>
+                    </div>
+                    <div class="detection-item">
+                        <strong>Avg Confidence:</strong> <span id="avgConfidence" class="confidence">0%</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- API Integration Status -->
+            <div class="card full-width">
+                <h2>🔌 API Integration Status</h2>
+                <div class="detection-results">
+                    <div class="detection-item">
+                        <strong>Backend Endpoint:</strong> <code id="apiEndpoint">http://localhost:8081/api/vision/event</code>
+                    </div>
+                    <div class="detection-item">
+                        <strong>Connection Status:</strong> <span id="apiStatus">Testing...</span>
+                    </div>
+                    <div class="controls" style="margin-top: 10px;">
+                        <button class="btn-primary" onclick="testAPIConnection()">Test API Connection</button>
+                        <button class="btn-secondary" onclick="toggleAutoSend()">Toggle Auto-Send to Backend</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        let ws = null;
+        let autoSendToBackend = true;
+        let detectionStats = {
+            vehicles: 0,
+            plates: 0,
+            occupancy: 0,
+            totalConfidence: 0,
+            count: 0
+        };
+        
+        // Start Live Feed from RTSP/IP Webcam
+        async function startLiveFeed() {
+            const rtspUrl = document.getElementById('rtspUrl').value;
+            if (!rtspUrl) {
+                alert('Please enter RTSP URL');
+                return;
+            }
+            
+            try {
+                // For browser compatibility, we'll use a WebSocket/MJPEG stream
+                // In production, this connects to your FastAPI backend which processes RTSP
+                const videoElement = document.getElementById('videoFeed');
+                
+                // Option 1: Direct stream (if backend provides MJPEG/WebSocket)
+                videoElement.src = `http://localhost:8081/api/vision/stream?source=${encodeURIComponent(rtspUrl)}`;
+                
+                // Option 2: Use MediaSource API for better control
+                // connectToMediaStream(rtspUrl);
+                
+                updateConnectionStatus(true);
+                document.getElementById('liveDetections').innerHTML = '<em>Processing live feed...</em>';
+                
+                // Start polling for detections
+                window.liveDetectionInterval = setInterval(fetchLiveDetections, 500);
+                
+            } catch (error) {
+                console.error('Error starting live feed:', error);
+                alert('Error: ' + error.message);
+            }
+        }
+        
+        function stopLiveFeed() {
+            const videoElement = document.getElementById('videoFeed');
+            videoElement.src = '';
+            videoElement.load();
+            
+            if (window.liveDetectionInterval) {
+                clearInterval(window.liveDetectionInterval);
+            }
+            
+            updateConnectionStatus(false);
+            document.getElementById('liveDetections').innerHTML = '<em>Live feed stopped</em>';
+        }
+        
+        // Handle Video Upload
+        function handleVideoUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            const videoElement = document.getElementById('uploadedVideo');
+            const url = URL.createObjectURL(file);
+            videoElement.src = url;
+            
+            document.getElementById('uploadDetections').innerHTML = '<em>Video loaded. Playing...</em>';
+            
+            // Process uploaded video frame by frame
+            processUploadedVideo(videoElement, file.name);
+        }
+        
+        async function processUploadedVideo(videoElement, filename) {
+            videoElement.play();
+            
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            
+            videoElement.onplay = async () => {
+                while (!videoElement.paused && !videoElement.ended) {
+                    canvas.width = videoElement.videoWidth;
+                    canvas.height = videoElement.videoHeight;
+                    ctx.drawImage(videoElement, 0, 0);
+                    
+                    // Convert frame to blob and send to AI
+                    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'video/webm'));
+                    await sendFrameForDetection(blob, 'upload');
+                    
+                    // Wait for next frame (adjust for performance)
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                }
+            };
+        }
+        
+        // Send Frame to AI Backend
+        async function sendFrameForDetection(frameBlob, source) {
+            try {
+                const formData = new FormData();
+                formData.append('frame', frameBlob);
+                formData.append('source', source);
+                formData.append('timestamp', Date.now());
+                
+                const response = await fetch('http://localhost:8081/api/vision/detect-frame', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                if (response.ok) {
+                    const detection = await response.json();
+                    updateDetectionDisplay(detection, source);
+                    updateStats(detection);
+                    
+                    if (autoSendToBackend && detection.vehicle_detected) {
+                        sendToMainBackend(detection);
+                    }
+                }
+            } catch (error) {
+                console.error('Detection error:', error);
+            }
+        }
+        
+        // Fetch Live Detections from Backend
+        async function fetchLiveDetections() {
+            try {
+                const response = await fetch('http://localhost:8081/api/vision/latest-detection');
+                if (response.ok) {
+                    const detection = await response.json();
+                    updateDetectionDisplay(detection, 'live');
+                    updateStats(detection);
+                    
+                    if (autoSendToBackend && detection.vehicle_detected) {
+                        sendToMainBackend(detection);
+                    }
+                }
+            } catch (error) {
+                console.error('Fetch error:', error);
+            }
+        }
+        
+        // Update Detection Display
+        function updateDetectionDisplay(detection, source) {
+            const elementId = source === 'live' ? 'liveDetections' : 'uploadDetections';
+            const element = document.getElementById(elementId);
+            
+            let html = '';
+            
+            if (detection.vehicle_detected) {
+                html += `
+                    <div class="detection-item">
+                        <div class="vehicle-type">🚗 Vehicle: ${detection.vehicle_class || 'Car'}</div>
+                        <div class="confidence">Confidence: ${(detection.confidence * 100).toFixed(1)}%</div>
+                        ${detection.plate_number ? `<div class="plate-detected"> Plate: ${detection.plate_number}</div>` : ''}
+                        <div>Spot: ${detection.spot_id || 'N/A'} | Status: ${detection.status || 'Unknown'}</div>
+                        <div style="font-size: 0.8em; color: #888; margin-top: 5px;">
+                            Time: ${new Date(detection.timestamp).toLocaleTimeString()}
+                        </div>
+                    </div>
+                `;
+            } else {
+                html = '<em>No vehicle detected</em>';
+            }
+            
+            element.innerHTML = html;
+        }
+        
+        // Update Statistics
+        function updateStats(detection) {
+            if (detection.vehicle_detected) {
+                detectionStats.vehicles++;
+                detectionStats.totalConfidence += detection.confidence;
+                detectionStats.count++;
+            }
+            
+            if (detection.plate_number) {
+                detectionStats.plates++;
+            }
+            
+            if (detection.status === 'occupied' || detection.status === 'free') {
+                detectionStats.occupancy++;
+            }
+            
+            document.getElementById('vehicleCount').textContent = detectionStats.vehicles;
+            document.getElementById('plateCount').textContent = detectionStats.plates;
+            document.getElementById('occupancyCount').textContent = detectionStats.occupancy;
+            
+            if (detectionStats.count > 0) {
+                const avg = (detectionStats.totalConfidence / detectionStats.count * 100).toFixed(1);
+                document.getElementById('avgConfidence').textContent = avg + '%';
+            }
+        }
+        
+        // Send to Main Backend (Node.js/Firebase layer)
+        async function sendToMainBackend(detection) {
+            try {
+                await fetch('http://localhost:3001/api/vision/event', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        camera_id: 'test_camera_001',
+                        spot_id: detection.spot_id || 'TEST-01',
+                        event_type: detection.status === 'occupied' ? 'entry' : 'exit',
+                        vehicle_class: detection.vehicle_class,
+                        plate_normalized: detection.plate_number,
+                        license_type: detectLicenseType(detection.plate_number),
+                        timestamp_ms: Date.now(),
+                        confidence: detection.confidence
+                    })
+                });
+                console.log('✓ Sent to main backend');
+            } catch (error) {
+                console.error('Backend sync error:', error);
+            }
+        }
+        
+        // Detect Ethiopian License Plate Type
+        function detectLicenseType(plate) {
+            if (!plate) return 'unknown';
+            const p = plate.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            
+            if (/^[A-Z0-9]{7}$/.test(p)) return 'private';
+            if (/^[A-Z0-9]{6}$/.test(p)) return 'temporary';
+            if (/^(0[1-9]|[1-9][0-9]|1[0-2][0-9]|13[0-2])[0-9]{4}$/.test(p)) return 'diplomatic';
+            return 'commercial';
+        }
+        
+        // API Connection Test
+        async function testAPIConnection() {
+            const statusEl = document.getElementById('apiStatus');
+            statusEl.textContent = 'Testing...';
+            
+            try {
+                const response = await fetch('http://localhost:8081/health');
+                if (response.ok) {
+                    statusEl.textContent = '✓ Connected (FastAPI)';
+                    statusEl.style.color = '#51cf66';
+                } else {
+                    statusEl.textContent = '✗ Error';
+                    statusEl.style.color = '#ff6b6b';
+                }
+            } catch (error) {
+                statusEl.textContent = '✗ Disconnected';
+                statusEl.style.color = '#ff6b6b';
+            }
+        }
+        
+        function toggleAutoSend() {
+            autoSendToBackend = !autoSendToBackend;
+            alert('Auto-send to backend: ' + (autoSendToBackend ? 'ON' : 'OFF'));
+        }
+        
+        function updateConnectionStatus(connected) {
+            const badge = document.getElementById('connectionStatus');
+            if (connected) {
+                badge.textContent = 'Connected';
+                badge.className = 'status-badge status-connected';
+            } else {
+                badge.textContent = 'Disconnected';
+                badge.className = 'status-badge status-disconnected';
+            }
+        }
+        
+        // Initialize
+        window.onload = () => {
+            testAPIConnection();
+            setInterval(testAPIConnection, 30000); // Test every 30s
+        };
+    </script>
+</body>
+</html>

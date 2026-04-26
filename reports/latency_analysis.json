@@ -1,0 +1,70 @@
+{
+  "benchmark_info": {
+    "version": "2.0.0",
+    "date": "2026-04-26T13:36:38.742319",
+    "total_cycles": 1000,
+    "successful_cycles": 1000,
+    "target_latency_ms": 1000,
+    "p95_target_ms": 900,
+    "p99_target_ms": 950
+  },
+  "latency_metrics": {
+    "vehicle_detection": {
+      "p50": 29.35,
+      "p95": 31.44,
+      "p99": 32.37,
+      "avg": 29.58,
+      "min": 25.48,
+      "max": 85.33,
+      "std": 2.36
+    },
+    "plate_localization": {
+      "p50": 29.78,
+      "p95": 32.29,
+      "p99": 40.59,
+      "avg": 29.42,
+      "min": 19.93,
+      "max": 206.11,
+      "std": 6.3
+    },
+    "ocr_recognition": {
+      "p50": 407.52,
+      "p95": 416.13,
+      "p99": 419.43,
+      "avg": 406.94,
+      "min": 385.14,
+      "max": 436.22,
+      "std": 6.11
+    },
+    "plate_validation": {
+      "p50": 5.08,
+      "p95": 5.09,
+      "p99": 5.09,
+      "avg": 5.08,
+      "min": 5.07,
+      "max": 5.61,
+      "std": 0.02
+    },
+    "total_pipeline": {
+      "p50": 471.51,
+      "p95": 481.58,
+      "p99": 488.54,
+      "avg": 471.04,
+      "min": 440.13,
+      "max": 732.76,
+      "std": 11.34
+    }
+  },
+  "target_compliance": {
+    "p95_under_900ms": true,
+    "p99_under_950ms": true,
+    "avg_under_1000ms": true
+  },
+  "optimization_status": {
+    "frame_skipping": "Enabled (skip=2)",
+    "int8_quantization": "Enabled for YOLOv8 models",
+    "async_io": "Enabled for sync operations",
+    "precompiled_regex": "Enabled for plate validation",
+    "in_memory_caching": "Enabled for region codes"
+  }
+}

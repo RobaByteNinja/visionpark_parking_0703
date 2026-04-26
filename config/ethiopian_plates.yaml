@@ -1,0 +1,179 @@
+# VisionPark Ethiopian License Plate Configuration
+# Regex patterns and validation rules for Ethiopian license plates
+
+# Ethiopian license plate formats
+# Reference: Ethiopian Transport Authority standards
+
+patterns:
+  # Standard format: 2-3 letters + hyphen + 4-6 numbers
+  # Examples: AA-12345, AAA-1234
+  standard:
+    name: "Standard Ethiopian Plate"
+    description: "2-3 letters followed by 4-6 digits"
+    regex:
+      strict: "^[A-Z]{2,3}-[0-9]{4,6}$"
+      flexible: "^[A-Z]{2,3}[-\\s]?[0-9]{4,6}$"
+      validation: "^[A-Z]{2,3}[-\\s]?[0-9]{4,6}$"
+    examples:
+      valid:
+        - "AA-12345"
+        - "AAA-1234"
+        - "AB-123456"
+        - "OR-54321"
+      invalid:
+        - "A-12345"      # Too few letters
+        - "AAAA-1234"    # Too many letters
+        - "AA-123"       # Too few numbers
+        - "AA-1234567"   # Too many numbers
+        - "aa-12345"     # Lowercase (will be normalized)
+    
+  # Regional codes (Ethiopian regions)
+  regional_codes:
+    AA: "Addis Ababa"
+    AB: "Afar"
+    AM: "Amhara"
+    BE: "Benishangul-Gumuz"
+    DD: "Dire Dawa"
+    GA: "Gambela"
+    HA: "Harari"
+    OR: "Oromia"
+    SN: "Southern Nations, Nationalities, and Peoples (SNNP)"
+    SO: "Somali"
+    TI: "Tigray"
+    SD: "Sidama"
+    SW: "South West Ethiopia Peoples"
+    
+  # Special plates
+  special:
+    government:
+      pattern: "^GOV-[0-9]{4,6}$"
+      description: "Government vehicles"
+    diplomatic:
+      pattern: "^CD-[0-9]{4,6}$"
+      description: "Diplomatic corps"
+    international:
+      pattern: "^IT-[0-9]{4,6}$"
+      description: "International organizations"
+    military:
+      pattern: "^[A-Z]{2,3}-[0-9]{4,6}-M$"
+      description: "Military vehicles"
+    police:
+      pattern: "^P-[0-9]{4,6}$"
+      description: "Police vehicles"
+    taxi:
+      pattern: "^T-[A-Z]{2,3}-[0-9]{4,6}$"
+      description: "Taxi/commercial vehicles"
+
+# OCR post-processing rules
+ocr_rules:
+ # Common OCR errors and corrections
+  corrections:
+    # Letter substitutions
+    O: "0"  # Letter O to number 0
+    I: "1"  # Letter I to number 1
+    Z: "2"  # Letter Z to number 2
+    S: "5"  # Letter S to number 5
+    B: "8"  # Letter B to number 8
+    
+  # Characters to remove/filter
+  remove:
+    - " "      # Spaces (will be normalized)
+    - "."      # Periods
+    - ","      # Commas
+    - "_"      # Underscores
+    - "*"      # Asterisks
+    - "#"      # Hash
+    - "$"      # Dollar
+    - "@"      # At symbol
+    
+  # Valid characters
+  valid_chars: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+# Normalization rules
+normalization:
+  # Convert to uppercase
+  uppercase: true
+  
+  # Replace spaces with hyphens
+  space_to_hyphen: true
+  
+  # Remove extra whitespace
+  trim: true
+  
+  # Standard format: XX-12345 or XXX-1234
+  standardize_format: true
+  
+  # Minimum confidence for acceptance
+  min_confidence: 0.6
+  
+  # Maximum Levenshtein distance for fuzzy matching
+  max_edit_distance: 2
+
+# Validation rules
+validation:
+  # Minimum plate length
+  min_length: 6
+  
+  # Maximum plate length
+  max_length: 12
+  
+  # Require valid regional code prefix
+  require_regional_code: false  # Set to true for strict validation
+  
+  # Allow special plates
+  allow_special: true
+  
+  # Confidence threshold
+  confidence_threshold: 0.7
+  
+  # Retry OCR if validation fails
+  retry_on_failure: true
+  max_retries: 2
+
+# Ethiopian numeral support (future enhancement)
+amharic_numerals:
+  enabled: false  # Set to true when Amharic OCR is available
+  
+  # Amharic to Arabic numeral mapping
+  mapping:
+    "፩": "1"
+    "፪": "2"
+    "፫": "3"
+    "፬": "4"
+    "፭": "5"
+    "፮": "6"
+    "፯": "7"
+    "፰": "8"
+    "፱": "9"
+    "፲": "10"
+    
+  # Amharic letter support
+  letters:
+    "አ": "A"
+    "በ": "B"
+    "ተ": "T"
+    # ... (expand as needed)
+
+# Test cases for validation
+test_cases:
+  valid:
+    - input: "AA-12345"
+      expected: "AA-12345"
+    - input: "AAA-1234"
+      expected: "AAA-1234"
+    - input: "OR 54321"
+      expected: "OR-54321"
+    - input: "aa-12345"
+      expected: "AA-12345"
+      
+  invalid:
+    - input: "A-12345"
+      reason: "Too few letters"
+    - input: "AAAA-1234"
+      reason: "Too many letters"
+    - input: "AA-123"
+      reason: "Too few numbers"
+    - input: ""
+      reason: "Empty string"
+    - input: "INVALID"
+      reason: "No numbers"
